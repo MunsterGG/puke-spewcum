@@ -1,0 +1,500 @@
+  ctx.fillStyle = color;
+  ctx.strokeStyle = color;
+  if (up.kind === "ironbelly") {
+    circle(ctx, -4, -3, 5, color);
+    circle(ctx, 4, -3, 5, color);
+    ctx.beginPath();
+    ctx.moveTo(-9, 0);
+    ctx.lineTo(0, 10);
+    ctx.lineTo(9, 0);
+    ctx.closePath();
+    ctx.fill();
+  } else if (up.kind === "spice") {
+    ctx.beginPath();
+    ctx.moveTo(0, -11);
+    ctx.bezierCurveTo(6, -4, 9, 1, 6, 6);
+    ctx.bezierCurveTo(4, 10, -4, 10, -6, 5);
+    ctx.bezierCurveTo(-9, 0, -4, -3, -2, -7);
+    ctx.bezierCurveTo(-1, -3, 2, -1, 2, -5);
+    ctx.closePath();
+    ctx.fill();
+  } else if (up.kind === "boots") {
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, -10);
+    ctx.lineTo(0, 8);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-7, -2);
+    ctx.lineTo(0, -11);
+    ctx.lineTo(7, -2);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 0, 7, 0, Math.PI * 2);
+    ctx.stroke();
+    circle(ctx, 0, 0, 3.2, color);
+  }
+  ctx.restore();
+}
+
+/* ---------- game ---------- */
+export class Game {
+  constructor(canvas, audio, input) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d");
+    this.audio = audio;
+    this.input = input;
+    this.state = "title";
+    this.onEnd = null;
+    this.onPauseChange = null;
+
+    this.time = 0;
+    this.camX = 0;
+    this.shake = 0;
+    this.score = 0;
+    this.kills = 0;
+    this.viewW = 1024;
+    this.scale = 1;
+    this.dpr = 1;
+    this.bg = this.buildBg();
+
+    this.level = null;
+    this.player = null;
+    this.projectiles = [];
+    this.particles = [];
+    this.popups = [];
+    this.rings = [];
+    this.finishX = WORLD_W - 620;
+
+    this.hud = {
+      fillBar: document.getElementById("fillBar"),
+      fillText: document.getElementById("fillText"),
+      hpBar: document.getElementById("hpBar"),
+      hpText: document.getElementById("hpText"),
+      scoreText: document.getElementById("scoreText"),
+      goalText: document.getElementById("goalText"),
+      lowTag: document.getElementById("lowTag"),
+      attackBtn: document.getElementById("btnAttack"),
+    };
+
+    this.reset();
+    this.resize();
+    window.addEventListener("resize", () => this.resize());
+    window.addEventListener("orientationchange", () => setTimeout(() => this.resize(), 120));
+  }
+
+  buildBg() {
+    const rng = mulberry32(4242);
+    const buildings = [];
+    let x = -300;
+    while (x < 14000) {
+      const w = 70 + rng() * 130;
+      const h = 70 + rng() * 210;
+      buildings.push({ x, w, h, tone: rng(), gym: rng() < 0.22 });
+      x += w + 18 + rng() * 50;
+    }
+    const clouds = [];
+    for (let i = 0; i < 26; i++) clouds.push({ x: rng() * 14000, y: 30 + rng() * 160, s: 0.6 + rng() * 0.9 });
+    return { buildings, clouds };
+  }
+
+  resize() {
+    const rect = this.canvas.getBoundingClientRect();
+    const w = Math.max(320, rect.width || window.innerWidth);
+    const h = Math.max(240, rect.height || window.innerHeight);
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.canvas.width = Math.round(w * this.dpr);
+    this.canvas.height = Math.round(h * this.dpr);
+    const s = h / VIEW_H;
+    this.viewW = clamp(w / s, 640, 1600);
+    // one virtual unit maps to this many canvas pixels
+    this.scale = (w * this.dpr) / this.viewW;
+  }
+
+  reset() {
+    this.level = buildLevel();
+    this.player = makePlayer(200);
+    this.projectiles = [];
+    this.particles = [];
+    this.popups = [];
+    this.rings = [];
+    this.score = 0;
+    this.kills = 0;
+    this.time = 0;
+    this.shake = 0;
+    this.camX = 0;
+    this.lastSafe = { x: 200, y: GROUND_Y };
+    this.state = "ready";
+    this.input.reset();
+    this.audio.stopStream();
+  }
+
+  start() {
+    this.reset();
+    this.state = "playing";
+    this.audio.unlock();
+    this.audio.startMusic();
+    this.input.reset();
+  }
+
+  togglePause() {
+    if (this.state === "playing") {
+      this.state = "paused";
+      this.audio.stopStream();
+      return "paused";
+    }
+    if (this.state === "paused") {
+      this.state = "playing";
+      return "playing";
+    }
+    return this.state;
+  }
+
+  /* ---------------- update ---------------- */
+  update(dt) {
+    if (this.state === "playing") {
+      this.time += dt;
+      this.updatePlatforms();
+      this.updatePlayer(dt);
+      this.updateEnemies(dt);
+      this.updateProjectiles(dt);
+    }
+    this.updateParticles(dt);
+    this.updateCamera(dt);
+    this.shake = Math.max(0, this.shake - dt * 42);
+  }
+
+  updatePlatforms() {
+    const p = this.player;
+    for (const pl of this.level.platforms) {
+      if (pl.kind !== "moving") continue;
+      const omega = (pl.speed * 2) / pl.range;
+      pl.x = pl.baseX + pl.range * 0.5 * (1 + Math.sin(this.time * omega + pl.phase - Math.PI / 2));
+      pl.dx = pl.x - pl.prevX;
+      pl.prevX = pl.x;
+      if (p && p.grounded && p.standPlat === pl) p.x += pl.dx;
+    }
+  }
+
+  mouthPos(p) {
+    const fillN = clamp(p.fill / p.maxFill, 0, 1);
+    const bellyR = 18 + fillN * 14;
+    return { x: p.x + p.facing * 8, y: p.y - 46 - bellyR * 0.45 - bellyR - 14 };
+  }
+
+  updatePlayer(dt) {
+    const p = this.player;
+    const inp = this.input;
+    p.anim += dt;
+    p.invuln = Math.max(0, p.invuln - dt);
+    p.hurtTimer = Math.max(0, p.hurtTimer - dt);
+    p.bounceCd = Math.max(0, p.bounceCd - dt);
+    p.bellyCd = Math.max(0, p.bellyCd - dt);
+    p.squash = Math.max(0, p.squash - dt * 4.5);
+    p.bellyPop = Math.max(0, p.bellyPop - dt * 2.4);
+    p.spitAnim = Math.max(0, p.spitAnim - dt * 4);
+    p.eatAnim = Math.max(0, p.eatAnim - dt * 3.2);
+
+    const onStreet = p.grounded && p.y >= GROUND_Y - 0.5;
+    p.inPuddle = onStreet && !!this.hazardAt(p.x, 8, "puddle");
+
+    let ax = 0;
+    if (inp.left) ax -= 1;
+    if (inp.right) ax += 1;
+    if (p.bellyState === null && ax !== 0 && p.hurtTimer <= 0) p.facing = ax;
+
+    const speed = RUN * (p.streaming ? 0.7 : 1) * (p.inPuddle ? 0.55 : 1);
+    if (p.hurtTimer <= 0 && p.bellyState === null) {
+      p.vx = ax * speed;
+    }
+    if (ax !== 0 && p.grounded && Math.random() < 0.18) {
+      this.addParticles(p.x - p.facing * 12, p.y - 2, 1, {
+        spread: 60, up: 30, life: 0.35, size: 3, color: "rgba(200,215,255,0.7)", grav: 300,
+      });
+    }
+
+    if (inp.consumeJump()) {
+      p.jumpBuffer = 0.14;
+    }
+    p.jumpBuffer = Math.max(0, p.jumpBuffer - dt);
+
+    if (p.jumpBuffer > 0 && p.grounded && p.bellyState === null) {
+      p.vy = JUMP_V;
+      p.grounded = false;
+      p.jumping = true;
+      p.jumpBuffer = 0;
+      this.audio.jump();
+      this.addParticles(p.x, p.y, 5, { spread: 90, up: 40, life: 0.35, size: 4, color: "rgba(220,235,255,0.8)", grav: 500 });
+    }
+
+    // ---- belly jump: flop onto the belly, then spring up twice as high as a jump ----
+    if (inp.consumeBelly() && p.grounded && p.bellyState === null && p.bellyCd <= 0) {
+      p.bellyState = "dive";
+      p.bellyTimer = BELLY_DIVE_T;
+      p.streaming = false;
+      p.jumping = false;
+      p.bellyCd = 0.85;
+    }
+    if (p.bellyState === "dive") {
+      p.bellyTimer -= dt;
+      p.vx = p.facing * 140;
+      if (p.bellyTimer <= 0) {
+        p.bellyState = "splat";
+        p.bellyTimer = BELLY_SPLAT_T;
+        p.squash = 1;
+        this.audio.bellyBounce(1);
+        this.shake = Math.max(this.shake, 8);
+        this.rings.push({ x: p.x + p.facing * 24, y: p.y - 6, r: 16, max: 130, life: 0.32, color: "#ffb347" });
+        this.addParticles(p.x + p.facing * 26, p.y, 10, { spread: 220, up: 40, life: 0.4, size: 4, color: ["#ffb347", "#ffe6b0", "#c98a2b"], grav: 600 });
+      }
+    } else if (p.bellyState === "splat") {
+      p.bellyTimer -= dt;
+      p.vx = 0;
+      if (p.bellyTimer <= 0) {
+        p.bellyState = null;
+        this.launchBellyJump();
+      }
+    }
+    if (p.bellyAir) p.legPhase += dt * 26;
+
+    // ---- attack / vomit / belly bounce ----
+    if (inp.consumeAttack()) {
+      if (!p.grounded) {
+        this.airBounce();
+      } else if (p.fill < 5) {
+        this.groundBounce();
+      } else {
+        p.streaming = true;
+        p.streamTimer = 0;
+      }
+    }
+    if (!inp.attack && p.streaming) {
+      p.streaming = false;
+    }
+
+    if (p.streaming) {
+      if (!p.grounded || p.fill <= 0.2) {
+        p.streaming = false;
+      } else {
+        p.streamTimer -= dt;
+        let guard = 0;
+        while (p.streamTimer <= 0 && guard++ < 6) {
+          p.streamTimer += 0.07;
+          this.spawnPuke(true);
+          p.fill = Math.max(0, p.fill - 2.2);
+        }
+      }
+    }
+
+    if (p.streaming) this.audio.startStream();
+    else this.audio.stopStream();
+
+    const wasGrounded = p.grounded;
+    const fallSpeed = p.vy;
+    this.moveBody(p, dt, 44);
+
+    if (!wasGrounded && p.grounded) {
+      p.jumping = false;
+      p.airBounces = 0;
+      if (fallSpeed > 420) {
+        p.squash = 0.9;
+        this.audio.land();
+        this.addParticles(p.x, p.y, 6, { spread: 120, up: 20, life: 0.35, size: 4, color: "rgba(220,235,255,0.75)", grav: 600 });
+      }
+    }
+    if (p.grounded) p.bellyAir = false;
+
+    // ---- pitfalls and hazards ----
+    if (p.y > GROUND_Y + 56) {
+      this.pitHit();
+      return;
+    }
+    if (p.grounded && p.y >= GROUND_Y - 0.5) {
+      if (this.hazardAt(p.x, 8, "puddle")) {
+        p.sludgeTick -= dt;
+        if (p.sludgeTick <= 0) {
+          p.sludgeTick = 0.7;
+          p.hp -= 5;
+          this.addPopup(p.x, p.y - 128, "-5 SLUDGE", "#9dff5c");
+          this.addParticles(p.x, p.y - 8, 6, { spread: 120, up: 70, life: 0.45, size: 4, color: ["#8de04a", "#3fbf3a", "#c9f05a"], grav: 500 });
+        }
+      } else {
+        p.sludgeTick = 0;
+      }
+      if (p.invuln <= 0) {
+        const spikes = this.hazardAt(p.x, 16, "spikes");
+        if (spikes) this.hurtHazard(spikes, 12, "SPIKES!");
+      }
+      if (!this.hazardNear(p.x, 46)) {
+        this.lastSafe.x = p.x;
+        this.lastSafe.y = GROUND_Y;
+      }
+    }
+
+    p.fill = clamp(p.fill, 0, p.maxFill);
+
+    // eat food
+    const bellyR = 18 + clamp(p.fill / p.maxFill, 0, 1) * 14;
+    for (const f of this.level.foods) {
+      if (f.eaten) continue;
+      const cy = p.y - 55;
+      const dx = f.x - p.x;
+      const dy = f.y - cy;
+      if (dx * dx + dy * dy < (bellyR + 26) * (bellyR + 26)) {
+        this.eat(f);
+      }
+    }
+    for (const up of this.level.upgrades) {
+      if (up.taken) continue;
+      const cy = p.y - 55;
+      const dx = up.x - p.x;
+      const dy = up.y - cy;
+      if (dx * dx + dy * dy < 48 * 48) {
+        this.takeUpgrade(up);
+      }
+    }
+
+    if (p.x > this.finishX + 60) this.finish(true);
+
+    if (p.hp <= 0) {
+      p.hp = 0;
+      this.finish(false);
+    }
+  }
+
+  eat(food) {
+    const p = this.player;
+    const def = FOODS[food.kind];
+    food.eaten = true;
+    p.fill = clamp(p.fill + def.fill, 0, p.maxFill);
+    p.bellyPop = 1;
+    p.eatAnim = 1;
+    p.hp = Math.min(p.maxHp, p.hp + 2);
+    this.score += def.points;
+    this.audio.eat();
+    this.addParticles(food.x, food.y, 8, {
+      spread: 150, up: 80, life: 0.5, size: 4, color: ["#ffd23c", "#ff8ac0", "#b6ff5c", "#fff2c8"], grav: 900,
+    });
+    this.addPopup(food.x, food.y - 20, `NOM +${def.points}`, "#ffe14d");
+    if (p.fill >= p.maxFill) {
+      this.addPopup(p.x, p.y - 130, "STUFFED!", "#b6ff5c");
+    }
+  }
+
+  takeUpgrade(up) {
+    const p = this.player;
+    up.taken = true;
+    const def = UPGRADES[up.kind];
+    if (up.kind === "ironbelly") {
+      p.maxHp += 25;
+      p.hp = p.maxHp;
+      p.fill = Math.min(p.maxFill, p.fill + 20);
+    } else if (up.kind === "spice") {
+      p.damage += 1;
+    } else if (up.kind === "boots") {
+      p.bouncePower += 0.22;
+    } else if (up.kind === "gut") {
+      p.maxFill += 25;
+      p.fill = Math.min(p.maxFill, p.fill + 25);
+    }
+    this.score += 150;
+    this.audio.upgradeGet();
+    this.addParticles(up.x, up.y, 16, { spread: 220, up: 60, life: 0.7, size: 5, color: [def.color, "#fff"], grav: 200 });
+    this.addPopup(up.x, up.y - 30, def.name, def.color);
+    this.shake = Math.max(this.shake, 6);
+    this.rings.push({ x: up.x, y: up.y, r: 10, max: 110, life: 0.5, color: def.color });
+  }
+
+  groundBounce() {
+    const p = this.player;
+    if (p.bounceCd > 0) return;
+    p.bounceCd = 0.55;
+    p.squash = 1;
+    p.vy = -260;
+    p.grounded = false;
+    p.jumping = false;
+    this.audio.bellyBounce(1);
+    this.shake = Math.max(this.shake, 12);
+    this.rings.push({ x: p.x, y: p.y - 8, r: 20, max: 180, life: 0.4, color: "#b6ff5c" });
+    this.addParticles(p.x, p.y, 14, { spread: 260, up: 60, life: 0.5, size: 5, color: ["#b6ff5c", "#e9ffb0", "#7db83c"], grav: 700 });
+    this.bounceBlast(p.x, p.y - 40, 165, 520, 1.2);
+    this.addPopup(p.x, p.y - 140, "BELLY BOUNCE!", "#b6ff5c");
+  }
+
+  airBounce() {
+    const p = this.player;
+    if (p.bounceCd > 0 || p.airBounces >= 1) return;
+    p.airBounces++;
+    p.bounceCd = 0.22;
+    const full = p.fill >= p.maxFill * 0.45;
+    p.vy = -900 * p.bouncePower * (full ? 1.15 : 0.9);
+    p.vx *= 0.7;
+    p.jumping = false;
+    p.squash = 1;
+    p.fill = Math.max(0, p.fill - 4);
+    this.audio.bellyJump();
+    this.shake = Math.max(this.shake, 9);
+    this.rings.push({ x: p.x, y: p.y - 30, r: 14, max: 120, life: 0.38, color: "#7ae0ff" });
+    this.addParticles(p.x, p.y - 14, 10, { spread: 200, up: 30, life: 0.45, size: 4, color: ["#7ae0ff", "#d8f8ff"], grav: 500 });
+    this.bounceBlast(p.x, p.y - 30, 115, 430, 0.7);
+  }
+
+  hazardAt(x, pad, type) {
+    if (!this.level || !this.level.hazards) return null;
+    for (const hz of this.level.hazards) {
+      if (type && hz.type !== type) continue;
+      if (x + pad > hz.x && x - pad < hz.x + hz.w) return hz;
+    }
+    return null;
+  }
+
+  hazardNear(x, pad) {
+    if (!this.level || !this.level.hazards) return false;
+    for (const hz of this.level.hazards) {
+      if (x + pad > hz.x && x - pad < hz.x + hz.w) return true;
+    }
+    return false;
+  }
+
+  overPit(x) {
+    if (!this.level || !this.level.hazards) return false;
+    for (const hz of this.level.hazards) {
+      if (hz.type === "pit" && x > hz.x + 4 && x < hz.x + hz.w - 4) return true;
+    }
+    return false;
+  }
+
+  groundBounds(x) {
+    let lo = 60;
+    let hi = WORLD_W - 60;
+    const hz = this.level.hazards || [];
+    for (const h of hz) {
+      if (h.x + h.w < x) lo = Math.max(lo, h.x + h.w + 26);
+      else if (h.x > x) hi = Math.min(hi, h.x - 26);
+    }
+    return [lo, hi];
+  }
+
+  launchBellyJump() {
+    const p = this.player;
+    p.vy = BELLY_V;
+    p.grounded = false;
+    p.jumping = false;
+    p.bellyAir = true;
+    p.airBounces = 0;
+    p.legPhase = 0;
+    this.audio.bellyJump();
+    this.shake = Math.max(this.shake, 10);
+    this.rings.push({ x: p.x, y: p.y - 6, r: 18, max: 170, life: 0.38, color: "#ffb347" });
+    this.addParticles(p.x, p.y, 14, { spread: 240, up: 70, life: 0.45, size: 5, color: ["#ffb347", "#ffe6b0", "#c98a2b"], grav: 650 });
+    this.addPopup(p.x, p.y - 150, "BELLY JUMP!", "#ffb347");
+  }
+
+  pitHit() {
+    const p = this.player;
+    p.hp -= 15;
+    p.invuln = 1.3;
+    p.hurtTimer = 0.35;
