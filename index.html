@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#0b0e17" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<title>Puke Spewcum</title>
+<link rel="stylesheet" href="css/style.css" />
+<link rel="icon" href="data:," />
+</head>
+<body>
+<div id="game-root">
+  <canvas id="game" width="1024" height="576"></canvas>
+
+  <div id="hud" class="hud hidden">
+    <div class="hudLeft">
+      <div class="stat">
+        <span class="statLabel">STOMACH</span>
+        <div class="bar"><div id="fillBar" class="barFill fill"></div><span id="fillText" class="barText">0%</span></div>
+        <span id="lowTag" class="lowTag hidden">BELLY BOUNCE READY</span>
+      </div>
+      <div class="stat">
+        <span class="statLabel">HEALTH</span>
+        <div class="bar"><div id="hpBar" class="barFill hp"></div><span id="hpText" class="barText">100</span></div>
+      </div>
+    </div>
+    <div class="hudRight">
+      <div class="scoreBox"><span id="scoreText">0</span><span class="scoreLabel">SCORE</span></div>
+      <div class="scoreBox tiny"><span id="goalText">0%</span><span class="scoreLabel">TRACK</span></div>
+      <button id="muteBtn" class="iconBtn" aria-label="Sound on or off">&#9834;</button>
+      <button id="pauseBtn" class="iconBtn" aria-label="Pause">&#10073;&#10073;</button>
+    </div>
+  </div>
+
+  <div id="controls" class="controls hidden">
+    <div class="pad padLeft">
+      <button id="btnLeft" class="btn move" aria-label="Move left">&#9664;</button>
+      <button id="btnRight" class="btn move" aria-label="Move right">&#9654;</button>
+    </div>
+    <div class="pad padRight">
+      <button id="btnBelly" class="btn belly" aria-label="Belly jump">BELLY</button>
+      <button id="btnJump" class="btn jump" aria-label="Jump">JUMP</button>
+      <button id="btnAttack" class="btn attack" aria-label="Vomit or belly bounce">VOMIT</button>
+    </div>
+  </div>
+
+  <div id="overlay" class="overlay">
+    <div id="panel" class="panel"></div>
+  </div>
+
+</div>
+<script>
+  // Plain fallback so a failed load never shows a blank screen.
+  window.__pukeBootOk = false;
+  window.__pukeShowFail = function (reason) {
+    if (window.__pukeBootOk) return;
+    var overlay = document.getElementById("overlay");
+    var panel = document.getElementById("panel");
+    if (!overlay || !panel) return;
+    overlay.classList.remove("hidden");
+    panel.innerHTML =
+      "<h2>THE GAME DID NOT LOAD</h2>" +
+      "<p>" +
+      reason +
+      "</p>" +
+      "<button class=\"bigBtn\" id=\"reloadBtn\">TRY AGAIN</button>";
+    var btn = document.getElementById("reloadBtn");
+    if (btn) {
+      btn.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        location.reload();
+      });
+    }
+  };
+  window.addEventListener(
+    "error",
+    function (ev) {
+      var t = ev.target;
+      if (t && (t.tagName === "SCRIPT" || t.tagName === "LINK")) {
+        window.__pukeShowFail(
+          "A game file did not load. Check your connection, then try again."
+        );
+      }
+    },
+    true
+  );
+  setTimeout(function () {
+    window.__pukeShowFail(
+      "The game took too long to start. Check your connection, then try again."
+    );
+  }, 7000);
+</script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
