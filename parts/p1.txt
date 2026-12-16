@@ -1,0 +1,500 @@
+/* Puke Spewcum - side scrolling belly brawler */
+
+export const VIEW_H = 576;
+export const GROUND_Y = 470;
+const WORLD_W = 12000;
+const GRAV = 2200;
+const RUN = 300;
+const JUMP_V = -800;
+const BELLY_V = -1140; // about twice the normal jump height (295 px of lift)
+const BELLY_DIVE_T = 0.16;
+const BELLY_SPLAT_T = 0.09;
+
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const FOODS = {
+  apple: { fill: 8, points: 10, name: "Apple" },
+  banana: { fill: 7, points: 10, name: "Banana" },
+  donut: { fill: 12, points: 20, name: "Donut" },
+  sushi: { fill: 9, points: 20, name: "Sushi" },
+  soda: { fill: 7, points: 15, name: "Soda" },
+  icecream: { fill: 15, points: 30, name: "Ice Cream" },
+  hotdog: { fill: 14, points: 25, name: "Hot Dog" },
+  taco: { fill: 17, points: 30, name: "Taco" },
+  cheeseburger: { fill: 24, points: 50, name: "Cheeseburger" },
+  pizza: { fill: 28, points: 60, name: "Pizza" },
+  cake: { fill: 26, points: 55, name: "Cake" },
+};
+
+const UPGRADES = {
+  ironbelly: { name: "IRON BELLY", desc: "Max health up", color: "#ff6b8a", glyph: "\u2665" },
+  spice: { name: "SPICY SAUCE", desc: "Puke hits harder", color: "#ff8b3d", glyph: "\u2736" },
+  boots: { name: "BOUNCE BOOTS", desc: "Higher belly bounce", color: "#7ae0ff", glyph: "\u2191" },
+  gut: { name: "BIG GUT", desc: "Bigger stomach", color: "#b6ff5c", glyph: "\u25cf" },
+};
+
+const ENEMY_TYPES = {
+  influencer: {
+    hp: 3, speed: 108, dmg: 10, h: 74, w: 30,
+    skin: "#efb389", outfit: "#ff5fa2", pants: "#2b2f4a", label: "FITFLUENCER", score: 120,
+  },
+  bodybuilder: {
+    hp: 5, speed: 70, dmg: 15, h: 84, w: 46,
+    skin: "#c98a53", outfit: "#141a26", pants: "#2f6dd0", label: "BODYBUILDER", score: 220,
+  },
+  trainer: {
+    hp: 4, speed: 138, dmg: 12, h: 78, w: 34,
+    skin: "#f2cba3", outfit: "#35d07f", pants: "#1e2436", label: "HEAD TRAINER", score: 170,
+  },
+};
+
+function makePlayer(x) {
+  return {
+    x, y: GROUND_Y, prevY: GROUND_Y, vx: 0, vy: 0,
+    w: 46, h: 120,
+    grounded: true, facing: 1, anim: 0,
+    fill: 55, maxFill: 100,
+    hp: 100, maxHp: 100,
+    damage: 1, bouncePower: 1,
+    invuln: 0, hurtTimer: 0, jumpBuffer: 0, jumping: false,
+    airBounces: 0, bounceCd: 0,
+    streaming: false, streamTimer: 0,
+    squash: 0, bellyPop: 0, spitAnim: 0, eatAnim: 0,
+    bellyState: null, bellyTimer: 0, bellyCd: 0, bellyAir: false, legPhase: 0,
+    inPuddle: false, sludgeTick: 0, standPlat: null,
+  };
+}
+
+function makeEnemy(kind, x, y, bounds) {
+  const type = ENEMY_TYPES[kind];
+  return {
+    kind, x, y, prevY: y, w: type.w, h: type.h,
+    vx: 0, vy: 0, grounded: true, dir: -1,
+    hp: type.hp, maxHp: type.hp, speed: type.speed, dmg: type.dmg,
+    stun: 0, hitFlash: 0, anim: Math.random() * 6, dead: false,
+    bounds: bounds || null, style: type, score: type.score,
+  };
+}
+
+function buildLevel() {
+  const rng = mulberry32(0x5eed77);
+  const platforms = [];
+  const foods = [];
+  const enemies = [];
+  const upgrades = [];
+  const hazards = [];
+  const light = ["apple", "banana", "donut", "sushi", "soda", "icecream", "hotdog"];
+  const heavy = ["cheeseburger", "pizza", "cake", "taco"];
+  const upgradeKeys = ["ironbelly", "spice", "boots", "gut"];
+  let upgradeIndex = 0;
+
+  const pick = (arr) => arr[Math.floor(rng() * arr.length)];
+  const addFood = (x, y, kind) => foods.push({ x, y, kind, r: 15, bob: rng() * 6.28, eaten: false });
+  const addUpgrade = (x, y) => {
+    upgrades.push({ x, y, kind: upgradeKeys[upgradeIndex++ % upgradeKeys.length], bob: rng() * 6.28, taken: false });
+  };
+  const addPlat = (kind, x, y, w, h, extra) => {
+    const pl = Object.assign({ x, y, w, h, kind }, extra || {});
+    platforms.push(pl);
+    return pl;
+  };
+  const addHazard = (type, x, w) => hazards.push({ type, x, w });
+
+  // --- hand placed opening so the first seconds teach the moves ---
+  addPlat("ledge", 380, GROUND_Y - 92, 150, 22);
+  addFood(455, GROUND_Y - 118, "apple");
+  addFood(480, GROUND_Y - 44, "soda");
+
+  addPlat("thin", 760, GROUND_Y - 170, 140, 14);
+  addFood(830, GROUND_Y - 196, "hotdog");
+
+  // highest ledge of the opening: needs the belly jump (about 295 px of lift)
+  addPlat("high", 1010, GROUND_Y - 258, 150, 22);
+  addFood(1085, GROUND_Y - 284, "cheeseburger");
+  addUpgrade(1250, GROUND_Y - 232);
+
+  enemies.push(makeEnemy("influencer", 680, GROUND_Y, null));
+  enemies.push(makeEnemy("bodybuilder", 1420, GROUND_Y, null));
+
+  // first hazards, with a wide safe run up so they are easy to clear
+  addHazard("pit", 1600, 120);
+  addHazard("spikes", 1850, 70);
+
+  // --- chunk builders ---
+  // Low platforms sit 90-138 px up (normal jump peaks at about 145 px).
+  // High platforms sit 170-268 px up: they need the belly jump (peak about 295 px)
+  // or a normal-jump climb from a lower platform.
+  function chunkLedges(cx) {
+    addPlat("small", cx + 30, GROUND_Y - 96, 88, 20);
+    addFood(cx + 74, GROUND_Y - 120, pick(light));
+    addPlat("ledge", cx + 210, GROUND_Y - 128, 170, 22);
+    addFood(cx + 295, GROUND_Y - 152, pick(light));
+    addPlat("high", cx + 440, GROUND_Y - 238, 132, 22);
+    addFood(cx + 506, GROUND_Y - 262, pick(heavy));
+    addFood(cx + 390, GROUND_Y - 200, pick(heavy));
+    addUpgrade(cx + 550, GROUND_Y - 272);
+    addHazard("spikes", cx + 640, 74);
+    enemies.push(makeEnemy(rng() < 0.5 ? "influencer" : "trainer", cx + 130, GROUND_Y, null));
+    enemies.push(makeEnemy("influencer", cx + 295, GROUND_Y - 128, [cx + 228, cx + 362]));
+    return 860;
+  }
+
+  function chunkLong(cx) {
+    addPlat("long", cx + 20, GROUND_Y - 90, 330, 24);
+    addFood(cx + 90, GROUND_Y - 114, pick(light));
+    addFood(cx + 185, GROUND_Y - 114, pick(heavy));
+    addFood(cx + 280, GROUND_Y - 114, pick(light));
+    addUpgrade(cx + 312, GROUND_Y - 124);
+    addPlat("thin", cx + 400, GROUND_Y - 176, 110, 14);
+    addFood(cx + 455, GROUND_Y - 200, "cake");
+    addPlat("high", cx + 560, GROUND_Y - 262, 140, 22);
+    addFood(cx + 630, GROUND_Y - 286, "pizza");
+    addHazard("puddle", cx + 760, 150);
+    enemies.push(makeEnemy("influencer", cx + 140, GROUND_Y - 90, [cx + 38, cx + 332]));
+    return 980;
+  }
+
+  function chunkMover(cx) {
+    addHazard("pit", cx + 60, 132);
+    addPlat("moving", cx + 66, GROUND_Y - 118, 118, 20, {
+      baseX: cx + 66, range: 150, speed: 74, phase: 0, dx: 0, prevX: cx + 66,
+    });
+    addPlat("ledge", cx + 300, GROUND_Y - 134, 160, 22);
+    addFood(cx + 360, GROUND_Y - 158, pick(light));
+    addFood(cx + 420, GROUND_Y - 158, pick(light));
+    addPlat("small", cx + 520, GROUND_Y - 104, 86, 20);
+    addFood(cx + 563, GROUND_Y - 128, pick(light));
+    addPlat("high", cx + 650, GROUND_Y - 226, 126, 22);
+    addFood(cx + 713, GROUND_Y - 250, pick(heavy));
+    addHazard("spikes", cx + 830, 70);
+    enemies.push(makeEnemy("bodybuilder", cx + 470, GROUND_Y, null));
+    return 980;
+  }
+
+  function chunkClimb(cx) {
+    addPlat("ledge", cx + 30, GROUND_Y - 92, 150, 22);
+    addFood(cx + 105, GROUND_Y - 116, pick(light));
+    addPlat("thin", cx + 230, GROUND_Y - 172, 96, 14);
+    addFood(cx + 278, GROUND_Y - 196, pick(heavy));
+    addPlat("high", cx + 390, GROUND_Y - 246, 136, 22);
+    addFood(cx + 458, GROUND_Y - 270, pick(["pizza", "cake", "cheeseburger"]));
+    addUpgrade(cx + 500, GROUND_Y - 280);
+    addHazard("puddle", cx + 610, 150);
+    enemies.push(makeEnemy("trainer", cx + 790, GROUND_Y, null));
+    return 900;
+  }
+
+  function chunkBridges(cx) {
+    addPlat("small", cx + 40, GROUND_Y - 112, 84, 20);
+    addFood(cx + 82, GROUND_Y - 136, pick(light));
+    addPlat("thin", cx + 200, GROUND_Y - 132, 150, 14);
+    addFood(cx + 275, GROUND_Y - 156, pick(light));
+    addPlat("ledge", cx + 430, GROUND_Y - 202, 130, 22);
+    addFood(cx + 495, GROUND_Y - 226, "taco");
+    addPlat("high", cx + 620, GROUND_Y - 268, 124, 22);
+    addFood(cx + 682, GROUND_Y - 292, "cheeseburger");
+    addHazard("pit", cx + 800, 130);
+    enemies.push(makeEnemy("trainer", cx + 570, GROUND_Y, null));
+    enemies.push(makeEnemy("influencer", cx + 495, GROUND_Y - 202, [cx + 448, cx + 542]));
+    return 990;
+  }
+
+  function chunkTwin(cx) {
+    addPlat("ledge", cx + 30, GROUND_Y - 116, 150, 22);
+    addFood(cx + 105, GROUND_Y - 140, pick(light));
+    addPlat("small", cx + 250, GROUND_Y - 126, 112, 20);
+    addFood(cx + 306, GROUND_Y - 150, pick(heavy));
+    addPlat("high", cx + 420, GROUND_Y - 230, 140, 22);
+    addFood(cx + 490, GROUND_Y - 254, pick(heavy));
+    addFood(cx + 370, GROUND_Y - 196, pick(heavy));
+    addUpgrade(cx + 530, GROUND_Y - 264);
+    addHazard("spikes", cx + 665, 76);
+    enemies.push(makeEnemy(rng() < 0.5 ? "bodybuilder" : "trainer", cx + 590, GROUND_Y, null));
+    enemies.push(makeEnemy("influencer", cx + 306, GROUND_Y - 126, [cx + 268, cx + 344]));
+    return 880;
+  }
+
+  const chunkPlan = [
+    [chunkLedges, 860],
+    [chunkMover, 980],
+    [chunkClimb, 900],
+    [chunkLong, 980],
+    [chunkTwin, 880],
+    [chunkBridges, 990],
+  ];
+  let cx = 1980;
+  for (let i = 0; i < 40; i++) {
+    const [fn, span] = chunkPlan[i % chunkPlan.length];
+    if (cx + span > 9500) break;
+    fn(cx);
+    cx += span;
+  }
+
+  // --- finale stretch: a long run, a last high shelf and four enemies ---
+  addPlat("long", 9600, GROUND_Y - 92, 300, 24);
+  addFood(9680, GROUND_Y - 116, pick(light));
+  addFood(9765, GROUND_Y - 116, "taco");
+  addFood(9850, GROUND_Y - 116, pick(light));
+  addPlat("high", 10010, GROUND_Y - 264, 132, 22);
+  addFood(10076, GROUND_Y - 288, "cake");
+  addUpgrade(10112, GROUND_Y - 298);
+  const fin = WORLD_W - 620;
+  addPlat("ledge", fin - 680, GROUND_Y - 200, 170, 22);
+  addFood(fin - 595, GROUND_Y - 226, "pizza");
+  addUpgrade(fin - 380, GROUND_Y - 120);
+  for (let i = 0; i < 4; i++) {
+    enemies.push(makeEnemy(i % 2 === 0 ? "bodybuilder" : "trainer", WORLD_W - 1150 + i * 170, GROUND_Y, null));
+  }
+
+  // ground enemies stay on safe ground between hazards
+  const groundBounds = (x) => {
+    let lo = 60;
+    let hi = WORLD_W - 60;
+    for (const hz of hazards) {
+      if (hz.x + hz.w < x) lo = Math.max(lo, hz.x + hz.w + 26);
+      else if (hz.x > x) hi = Math.min(hi, hz.x - 26);
+    }
+    return [lo, hi];
+  };
+  for (const e of enemies) {
+    if (!e.bounds && e.y >= GROUND_Y - 1) e.bounds = groundBounds(e.x);
+  }
+
+  return { platforms, foods, enemies, upgrades, hazards };
+}
+
+/* ---------- drawing helpers ---------- */
+function limb(ctx, x1, y1, x2, y2, width, color) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+}
+
+function circle(ctx, x, y, r, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawFood(ctx, kind, x, y, t, bob) {
+  const lift = Math.sin(t * 2.6 + bob) * 3;
+  ctx.save();
+  ctx.translate(x, y + lift);
+
+  // glow pad
+  ctx.fillStyle = "rgba(255, 240, 150, 0.12)";
+  ctx.beginPath();
+  ctx.ellipse(0, 16, 18, 5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  switch (kind) {
+    case "apple":
+      circle(ctx, 0, 0, 12, "#e8433f");
+      circle(ctx, -4, -3, 3.4, "rgba(255,255,255,0.55)");
+      ctx.strokeStyle = "#6b3b1e";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(0, -10);
+      ctx.lineTo(2, -18);
+      ctx.stroke();
+      ctx.fillStyle = "#4fc24a";
+      ctx.beginPath();
+      ctx.ellipse(8, -17, 7, 4, -0.5, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    case "banana":
+      ctx.strokeStyle = "#f7d64a";
+      ctx.lineWidth = 8;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.arc(0, -6, 13, Math.PI * 0.15, Math.PI * 0.9);
+      ctx.stroke();
+      ctx.fillStyle = "#5b4813";
+      circle(ctx, 12, -7, 2.2, "#5b4813");
+      break;
+    case "donut":
+      ctx.strokeStyle = "#d8955b";
+      ctx.lineWidth = 11;
+      ctx.beginPath();
+      ctx.arc(0, 0, 10, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = "#f48ac0";
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.arc(0, 0, 10, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = "#fff";
+      for (let i = 0; i < 5; i++) {
+        const a = i * 1.9;
+        ctx.fillRect(Math.cos(a) * 10 - 1.4, Math.sin(a) * 10 - 1.4, 2.8, 2.8);
+      }
+      break;
+    case "sushi":
+      ctx.fillStyle = "#f4ecdc";
+      roundRect(ctx, -13, -7, 26, 15, 5);
+      ctx.fillStyle = "#ff7d7d";
+      roundRect(ctx, -11, -7, 22, 7, 3);
+      ctx.fillStyle = "#243024";
+      ctx.fillRect(-4, -8, 8, 17);
+      break;
+    case "soda":
+      ctx.fillStyle = "#eef4ff";
+      ctx.beginPath();
+      ctx.moveTo(-9, -12);
+      ctx.lineTo(9, -12);
+      ctx.lineTo(7, 14);
+      ctx.lineTo(-7, 14);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "#7ecbff";
+      ctx.fillRect(-8, -2, 16, 15);
+      ctx.fillStyle = "#ff5f9e";
+      ctx.fillRect(-9, -15, 18, 5);
+      ctx.strokeStyle = "#ff5f9e";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(3, -15);
+      ctx.lineTo(8, -24);
+      ctx.stroke();
+      break;
+    case "icecream":
+      ctx.fillStyle = "#d9a05b";
+      ctx.beginPath();
+      ctx.moveTo(-9, -1);
+      ctx.lineTo(9, -1);
+      ctx.lineTo(0, 18);
+      ctx.closePath();
+      ctx.fill();
+      circle(ctx, -5, -6, 8, "#bfe7ff");
+      circle(ctx, 5, -7, 8, "#ffc0dd");
+      circle(ctx, 0, -14, 8, "#fff3a6");
+      break;
+    case "hotdog":
+      ctx.fillStyle = "#e0a95f";
+      roundRect(ctx, -15, -8, 30, 16, 8);
+      ctx.fillStyle = "#a8542e";
+      roundRect(ctx, -14, -4, 28, 8, 4);
+      ctx.strokeStyle = "#f6d94a";
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(-13, -1);
+      for (let i = -13; i < 13; i += 4) ctx.lineTo(i + 2, i % 8 === 0 ? 2 : -4);
+      ctx.stroke();
+      break;
+    case "taco":
+      ctx.fillStyle = "#f0b23a";
+      ctx.beginPath();
+      ctx.arc(0, 2, 15, Math.PI, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "#6dbb3c";
+      ctx.beginPath();
+      ctx.arc(0, 2, 15, Math.PI * 1.05, Math.PI * 1.95);
+      ctx.lineTo(0, 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "#b8482f";
+      for (let i = -1; i <= 1; i++) circle(ctx, i * 7, 0, 3, "#b8482f");
+      break;
+    case "cheeseburger":
+      ctx.fillStyle = "#e0a95f";
+      ctx.beginPath();
+      ctx.ellipse(0, 8, 15, 7, 0, 0, Math.PI);
+      ctx.fill();
+      ctx.fillStyle = "#8a4a25";
+      roundRect(ctx, -15, -1, 30, 7, 3);
+      ctx.fillStyle = "#ffd23c";
+      ctx.beginPath();
+      ctx.moveTo(-15, -2);
+      ctx.lineTo(-7, 3);
+      ctx.lineTo(0, -2);
+      ctx.lineTo(8, 3);
+      ctx.lineTo(15, -2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "#56b13f";
+      ctx.fillRect(-14, -5, 28, 3);
+      ctx.fillStyle = "#e8a95f";
+      ctx.beginPath();
+      ctx.ellipse(0, -6, 15, 9, 0, Math.PI, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#fff2c8";
+      for (let i = -1; i <= 1; i++) circle(ctx, i * 6, -11, 1.6, "#fff2c8");
+      break;
+    case "pizza":
+      ctx.fillStyle = "#f2c14a";
+      ctx.beginPath();
+      ctx.moveTo(-15, -9);
+      ctx.lineTo(15, -9);
+      ctx.lineTo(0, 17);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "#d9a13a";
+      roundRect(ctx, -15, -13, 30, 6, 3);
+      ctx.fillStyle = "#d23f2e";
+      circle(ctx, -3, -3, 3.4, "#d23f2e");
+      circle(ctx, 5, 1, 3, "#d23f2e");
+      circle(ctx, 0, 9, 2.6, "#d23f2e");
+      break;
+    case "cake":
+      ctx.fillStyle = "#f4c6dd";
+      roundRect(ctx, -14, -6, 28, 15, 4);
+      ctx.fillStyle = "#fff2f8";
+      ctx.fillRect(-14, -6, 28, 5);
+      ctx.fillStyle = "#ff7aa8";
+      ctx.beginPath();
+      ctx.ellipse(0, -6, 14, 5, 0, Math.PI, Math.PI * 2);
+      ctx.fill();
+      circle(ctx, 0, -13, 4, "#e02f52");
+      break;
+    default:
+      circle(ctx, 0, 0, 12, "#ddd");
+  }
+  ctx.restore();
+}
+
+function drawUpgrade(ctx, up, t) {
+  const lift = Math.sin(t * 2.2 + up.bob) * 4;
+  const color = UPGRADES[up.kind].color;
+  ctx.save();
+  ctx.translate(up.x, up.y + lift);
+  const pulse = 1 + Math.sin(t * 5 + up.bob) * 0.07;
+  ctx.scale(pulse, pulse);
+  ctx.globalAlpha = 0.28;
+  circle(ctx, 0, 0, 24, color);
+  ctx.globalAlpha = 1;
+  circle(ctx, 0, 0, 16, "#121828");
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = color;
+  ctx.beginPath();
+  ctx.arc(0, 0, 16, 0, Math.PI * 2);
+  ctx.stroke();
