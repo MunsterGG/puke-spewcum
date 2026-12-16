@@ -1,0 +1,27 @@
+name: Assemble game.js parts
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  assemble:
+    if: contains(github.event.head_commit.message, 'assemble-parts')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Join the parts into js/game.js
+        run: |
+          cat parts/p1.txt parts/p2.txt parts/p3.txt parts/p4.txt > js/game.js
+          cp js/game.js dist/js/game.js
+          rm -rf parts .github/workflows/assemble.yml
+      - name: Commit the assembled game
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Add complete js/game.js and dist copy"
+          git push
